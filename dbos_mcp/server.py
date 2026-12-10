@@ -354,6 +354,69 @@ async def list_executors(
 
 
 @mcp.tool()
+async def list_queues(
+    application_name: str,
+) -> dict[str, Any]:
+    """List the queues of an application from DBOS Conductor.
+
+    Shows each queue's concurrency, rate limit, and partition settings. Use this
+    to explain why workflows are waiting in the ENQUEUED state: a queue only
+    starts as many workflows as its limits allow.
+
+    Args:
+        application_name (string, required): Name of the DBOS application
+
+    Returns:
+        queues: Array of queue objects, each containing:
+            - name (string): Name of the queue
+            - concurrency (int, optional): Maximum workflows running at once on the queue across all executors (null: no limit)
+            - workerConcurrency (int, optional): Maximum workflows running at once on the queue on a single executor (null: no limit)
+            - rateLimitMax (int, optional): Maximum workflows started per rate limit period (null: no rate limit)
+            - rateLimitPeriodSecs (number, optional): Length of the rate limit period in seconds
+            - priorityEnabled (bool): Whether workflows on the queue are started in priority order
+            - partitionQueue (bool): Whether the queue uses the deprecated partitionQueue option, under which concurrency, workerConcurrency, and the rate limit apply per partition
+            - partitionConcurrency (int, optional): Maximum workflows running at once within each partition (null: no limit)
+            - partitionWorkerConcurrency (int, optional): Maximum workflows running at once within each partition on a single executor (null: no limit)
+            - partitionRateLimitMax (int, optional): Maximum workflows started per rate limit period within each partition (null: no limit)
+            - partitionRateLimitPeriodSecs (number, optional): Length of the per-partition rate limit period in seconds
+            - pollingIntervalSecs (number): How often executors poll the queue for workflows to start, in seconds
+            - applicationName (string, optional): Name of the application that owns the queue (null for in-memory queues)
+        count (int): Number of queues returned
+        application (string): Name of the application queried
+    """
+    queues = await client.list_queues(application_name=application_name)
+    return {
+        "queues": queues,
+        "count": len(queues),
+        "application": application_name,
+    }
+
+
+@mcp.tool()
+async def get_queue(
+    application_name: str,
+    queue_name: str,
+) -> dict[str, Any]:
+    """Get the settings of a specific queue from DBOS Conductor.
+
+    Args:
+        application_name (string, required): Name of the DBOS application
+        queue_name (string, required): Name of the queue
+
+    Returns:
+        A queue object with the same fields as each queue in list_queues: name,
+        concurrency, workerConcurrency, rateLimitMax, rateLimitPeriodSecs,
+        priorityEnabled, partitionQueue, partitionConcurrency,
+        partitionWorkerConcurrency, partitionRateLimitMax,
+        partitionRateLimitPeriodSecs, pollingIntervalSecs, and applicationName.
+    """
+    return await client.get_queue(
+        application_name=application_name,
+        queue_name=queue_name,
+    )
+
+
+@mcp.tool()
 async def cancel_workflow(
     application_name: str,
     workflow_id: str,
@@ -458,6 +521,52 @@ async def fork_workflow(
     return {
         "workflow_id": result.get("workflowId"),
         "forked_from": workflow_id,
+        "start_step": start_step,
+    }
+
+
+@mcp.tool()
+async def rewind_workflow(
+    application_name: str,
+    workflow_id: str,
+    start_step: int | None = None,
+    application_version: str | None = None,
+    queue_name: str | None = None,
+    queue_partition_key: str | None = None,
+) -> dict[str, Any]:
+    """Rewind a workflow in place, re-running it from a specific step.
+
+    Unlike fork_workflow, which starts a new workflow with a new ID, rewind
+    re-runs the SAME workflow under its own ID. It keeps the recorded outputs
+    of the steps before start_step and DISCARDS the recorded history from
+    start_step on, which cannot be recovered. Without start_step the workflow
+    re-runs from its first step and its whole history is discarded. Prefer
+    fork_workflow when the original execution should be kept.
+
+    Args:
+        application_name (string, required): Name of the DBOS application
+        workflow_id (string, required): ID of the workflow to rewind
+        start_step (int, optional): The step number to rewind to (use list_steps to find step IDs). Defaults to the workflow's first step.
+        application_version (string, optional): Application version to re-run the workflow under. Defaults to the version it already ran on, which only an executor still running that version will pick up.
+        queue_name (string, optional): Queue to run the rewound workflow on
+        queue_partition_key (string, optional): Partition key for the queue
+
+    Returns:
+        message (string): Confirmation message
+        workflow_id (string): The rewound workflow ID (unchanged)
+        start_step (int, optional): The step number the workflow was rewound to, if given
+    """
+    await client.rewind_workflow(
+        application_name=application_name,
+        workflow_id=workflow_id,
+        start_step=start_step,
+        application_version=application_version,
+        queue_name=queue_name,
+        queue_partition_key=queue_partition_key,
+    )
+    return {
+        "message": "Workflow rewound",
+        "workflow_id": workflow_id,
         "start_step": start_step,
     }
 
@@ -603,6 +712,64 @@ async def fork_from_failure(
     return {
         "workflow_ids": new_ids,
         "count": len(new_ids),
+    }
+
+
+@mcp.tool()
+async def bulk_rewind_workflows(
+    application_name: str,
+    workflow_ids: list[str],
+    application_version: str | None = None,
+    queue_name: str | None = None,
+    queue_partition_key: str | None = None,
+    from_last_failure: bool = False,
+    from_last_step: bool = False,
+    from_step: int | None = None,
+    from_step_name: str | None = None,
+) -> dict[str, Any]:
+    """Rewind multiple workflows in place, re-running each from a chosen point.
+
+    Unlike fork_from_failure, which starts new workflows with new IDs, rewind
+    re-runs the SAME workflows under their own IDs, DISCARDING each one's
+    recorded history from the chosen step on, which cannot be recovered.
+    Prefer fork_from_failure when the original executions should be kept.
+
+    All or nothing: if any listed workflow is unfinished, does not exist, or
+    lacks the named step, none is rewound. Requires a recent DBOS version on
+    the application's executors; older versions reject it with "Unknown
+    message type" (use rewind_workflow on each workflow instead).
+
+    IMPORTANT: You must set exactly one of from_last_failure, from_last_step, from_step, or from_step_name.
+
+    Args:
+        application_name (string, required): Name of the DBOS application
+        workflow_ids (array of strings, required): IDs of the workflows to rewind
+        application_version (string, optional): Application version to re-run the workflows under (defaults to each workflow's own version)
+        queue_name (string, optional): Queue to run the rewound workflows on (defaults to each workflow's own queue)
+        queue_partition_key (string, optional): Partition key for the queue (defaults to each workflow's own partition key)
+        from_last_failure (bool, optional): Rewind each workflow from its own last failed step, or its last step if none failed (default: false)
+        from_last_step (bool, optional): Rewind each workflow from its own last step (default: false)
+        from_step (int, optional): Rewind every workflow from this step number; 0 means the beginning
+        from_step_name (string, optional): Rewind every workflow from the last occurrence of the step with this name
+
+    Returns:
+        message (string): Confirmation message
+        count (int): Number of workflows rewound
+    """
+    await client.bulk_rewind_workflows(
+        application_name=application_name,
+        workflow_ids=workflow_ids,
+        application_version=application_version,
+        queue_name=queue_name,
+        queue_partition_key=queue_partition_key,
+        from_last_failure=from_last_failure,
+        from_last_step=from_last_step,
+        from_step=from_step,
+        from_step_name=from_step_name,
+    )
+    return {
+        "message": f"Rewound {len(workflow_ids)} workflows",
+        "count": len(workflow_ids),
     }
 
 
@@ -784,7 +951,8 @@ async def get_workflow_events(
     workflow, an HTTP handler, a client) reads them via getEvent. A workflow
     that never received anything can still have events.
 
-    To see messages sent TO a workflow, use get_workflow_notifications instead.
+    To see messages sent TO a workflow, use get_workflow_notifications instead;
+    for series of values a workflow streamed, use get_workflow_streams.
 
     Each event has a string key and a value.
 
@@ -844,6 +1012,41 @@ async def get_workflow_notifications(
     return {
         "notifications": notifications,
         "count": len(notifications),
+        "workflow_id": workflow_id,
+    }
+
+
+@mcp.tool()
+async def get_workflow_streams(
+    application_name: str,
+    workflow_id: str,
+) -> dict[str, Any]:
+    """Get the streams a workflow has written, from DBOS Conductor.
+
+    Streams are OUTBOUND, like events, but a stream is an ordered series of
+    values under one key rather than a single value: the workflow appends to it
+    via writeStream, and anything holding the workflow ID reads the values as
+    they arrive via readStream. Use this to see, for example, the progress
+    updates or partial results a workflow streamed.
+
+    Args:
+        application_name (string, required): Name of the DBOS application
+        workflow_id (string, required): ID of the workflow
+
+    Returns:
+        streams: Array of stream objects, each containing:
+            - key (string): The stream key
+            - values (array of strings): The values written to the stream, in order, each in a human-readable representation
+        count (int): Number of streams returned
+        workflow_id (string): The workflow ID queried
+    """
+    streams = await client.get_workflow_streams(
+        application_name=application_name,
+        workflow_id=workflow_id,
+    )
+    return {
+        "streams": streams,
+        "count": len(streams),
         "workflow_id": workflow_id,
     }
 

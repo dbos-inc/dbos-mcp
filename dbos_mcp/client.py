@@ -107,10 +107,11 @@ async def _request(
             },
             timeout=TIMEOUT,
         )
-        response.raise_for_status()
-        if response.status_code == 204 or not response.content:
-            return None
-        return _strip_schema(response.json())
+    if response.is_error:
+        raise RuntimeError(f"Conductor request failed: {_conductor_error(response)}")
+    if response.status_code == 204 or not response.content:
+        return None
+    return _strip_schema(response.json())
 
 
 async def _app_request(
@@ -128,6 +129,40 @@ async def _app_request(
         params=params,
         body=body,
     )
+
+
+# An executor's error can carry a whole stack trace. Keep its start, which says
+# what Conductor was doing, and its end, which names the exception.
+_ERROR_HEAD = 500
+_ERROR_TAIL = 1500
+
+
+def _conductor_error(response: httpx.Response) -> str:
+    """Describe a failed Conductor v2 response, keeping Conductor's own reason.
+
+    Conductor reports errors as {"title", "status", "detail", "errors"}. The
+    detail is what explains the failure: an executor's own error, such as a
+    workflow that doesn't exist or an SDK too old for the request, comes back
+    as a plain 502 that only the detail tells apart.
+    """
+    message = ""
+    try:
+        body = response.json()
+        if isinstance(body, dict):
+            message = str(body.get("detail") or body.get("title") or "")
+            errors = body.get("errors") or []
+            reasons = [str(e.get("message")) for e in errors if isinstance(e, dict)]
+            if reasons:
+                message += ": " + "; ".join(reasons)
+    except ValueError:
+        pass  # A gateway's HTML page, say.
+    if len(message) > _ERROR_HEAD + _ERROR_TAIL:
+        message = f"{message[:_ERROR_HEAD]} ... {message[-_ERROR_TAIL:]}"
+    status = f"HTTP {response.status_code} {response.reason_phrase}"
+    message = f"{message} ({status})" if message else status
+    if response.status_code == 401:
+        message += ". Call login to sign in again."
+    return message
 
 
 def _cloud_error(response: httpx.Response) -> str:
@@ -388,6 +423,27 @@ async def list_executors(
     return result
 
 
+async def list_queues(
+    application_name: str,
+) -> list[dict[str, Any]]:
+    """List the queues of an application."""
+    result: list[dict[str, Any]] = await _app_request(
+        "GET", application_name, "/queues"
+    )
+    return result
+
+
+async def get_queue(
+    application_name: str,
+    queue_name: str,
+) -> dict[str, Any]:
+    """Get a specific queue by name."""
+    result: dict[str, Any] = await _app_request(
+        "GET", application_name, f"/queues/{_path(queue_name)}"
+    )
+    return result
+
+
 async def cancel_workflow(
     application_name: str,
     workflow_id: str,
@@ -437,6 +493,26 @@ async def fork_workflow(
         "POST", application_name, f"/workflows/{_path(workflow_id)}/fork", body=body
     )
     return result
+
+
+async def rewind_workflow(
+    application_name: str,
+    workflow_id: str,
+    start_step: int | None = None,
+    application_version: str | None = None,
+    queue_name: str | None = None,
+    queue_partition_key: str | None = None,
+) -> None:
+    """Rewind a workflow in place to a step, keeping its ID."""
+    body = _compact(
+        startStep=start_step,
+        appVersion=application_version,
+        queueName=queue_name,
+        queuePartitionKey=queue_partition_key,
+    )
+    await _app_request(
+        "POST", application_name, f"/workflows/{_path(workflow_id)}/rewind", body=body
+    )
 
 
 async def bulk_cancel_workflows(
@@ -508,6 +584,31 @@ async def fork_from_failure(
     )
     result: list[str] = data.get("workflowIds", [])
     return result
+
+
+async def bulk_rewind_workflows(
+    application_name: str,
+    workflow_ids: list[str],
+    application_version: str | None = None,
+    queue_name: str | None = None,
+    queue_partition_key: str | None = None,
+    from_last_failure: bool = False,
+    from_last_step: bool = False,
+    from_step: int | None = None,
+    from_step_name: str | None = None,
+) -> None:
+    """Rewind multiple workflows in place, all or nothing."""
+    body = _compact(
+        workflowIds=workflow_ids,
+        appVersion=application_version,
+        queueName=queue_name,
+        queuePartitionKey=queue_partition_key,
+        fromLastFailure=from_last_failure or None,
+        fromLastStep=from_last_step or None,
+        fromStep=from_step,
+        fromStepName=from_step_name,
+    )
+    await _app_request("POST", application_name, "/workflows/bulk-rewind", body=body)
 
 
 async def delete_workflow(
@@ -627,6 +728,17 @@ async def get_workflow_notifications(
     """Get notifications for a workflow."""
     result: list[dict[str, Any]] = await _app_request(
         "GET", application_name, f"/workflows/{_path(workflow_id)}/notifications"
+    )
+    return result
+
+
+async def get_workflow_streams(
+    application_name: str,
+    workflow_id: str,
+) -> list[dict[str, Any]]:
+    """Get the streams a workflow has written."""
+    result: list[dict[str, Any]] = await _app_request(
+        "GET", application_name, f"/workflows/{_path(workflow_id)}/streams"
     )
     return result
 

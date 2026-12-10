@@ -31,16 +31,21 @@ Credentials are stored in `~/.dbos-mcp/credentials`.
 #### Application Introspection
 - `list_applications` - List all applications
 - `list_executors` - List connected executors for an application
+- `list_queues` - List an application's queues and their limits
+- `get_queue` - Get a queue's settings
 
 #### Workflow Introspection
 - `list_workflows` - List/filter workflows
 - `get_workflow` - Get workflow details
 - `list_steps` - Get execution steps for a workflow
+- `get_workflow_streams` - Get the streams a workflow has written
 
 #### Workflow Management
 - `cancel_workflow` - Cancel a running workflow
 - `resume_workflow` - Resume a pending or failed workflow
 - `fork_workflow` - Fork a workflow from a specific step
+- `rewind_workflow` - Re-run a workflow in place from a specific step
+- `bulk_rewind_workflows` - Re-run multiple workflows in place
 
 #### Self-Hosted Conductor
 - `create_license_key` - Create a limited-time trial license key for a [self-hosted Conductor](https://docs.dbos.dev/conductor/self-hosting/hosting-conductor)
