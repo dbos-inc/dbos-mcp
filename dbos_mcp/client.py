@@ -275,9 +275,13 @@ async def login_complete() -> dict[str, str]:
         }
 
 
-async def list_applications() -> list[dict[str, Any]]:
-    """List all applications."""
-    result: list[dict[str, Any]] = await _request("GET", "/apps")
+async def list_applications(
+    workspace: str | None = None,
+) -> list[dict[str, Any]]:
+    """List all applications, optionally only those in one workspace."""
+    result: list[dict[str, Any]] = await _request(
+        "GET", "/apps", params=_compact(workspace=workspace or None)
+    )
     return result
 
 
@@ -308,6 +312,8 @@ async def list_workflows(
     was_forked_from: bool | None = None,
     has_parent: bool | None = None,
     schedule_name: str | list[str] | None = None,
+    is_fork: bool | None = None,
+    attributes: dict[str, Any] | None = None,
 ) -> list[dict[str, Any]]:
     """List workflows with optional filters."""
     body = _compact(
@@ -336,6 +342,8 @@ async def list_workflows(
         wasForkedFrom=was_forked_from,
         hasParent=has_parent,
         scheduleName=_as_list(schedule_name),
+        isFork=is_fork,
+        attributes=attributes,
     )
     result: list[dict[str, Any]] = await _app_request(
         "POST", application_name, "/workflows/search", body=body
@@ -532,20 +540,28 @@ async def get_workflow_aggregates(
     select_min_created_at: bool = False,
     select_max_queue_wait_ms: bool = False,
     select_max_total_latency_ms: bool = False,
-    status: list[str] | None = None,
+    status: str | list[str] | None = None,
     start_time: str | None = None,
     end_time: str | None = None,
     completed_after: str | None = None,
     completed_before: str | None = None,
     dequeued_after: str | None = None,
     dequeued_before: str | None = None,
-    name: list[str] | None = None,
-    app_version: list[str] | None = None,
-    executor_id: list[str] | None = None,
-    queue_name: list[str] | None = None,
-    workflow_id_prefix: list[str] | None = None,
+    name: str | list[str] | None = None,
+    app_version: str | list[str] | None = None,
+    executor_id: str | list[str] | None = None,
+    queue_name: str | list[str] | None = None,
+    workflow_id_prefix: str | list[str] | None = None,
     time_bucket_size_ms: int | None = None,
-    schedule_name: list[str] | None = None,
+    schedule_name: str | list[str] | None = None,
+    workflow_uuids: list[str] | None = None,
+    authenticated_user: str | list[str] | None = None,
+    forked_from: str | list[str] | None = None,
+    parent_workflow_id: str | list[str] | None = None,
+    has_parent: bool | None = None,
+    was_forked_from: bool | None = None,
+    is_fork: bool | None = None,
+    attributes: dict[str, Any] | None = None,
 ) -> list[dict[str, Any]]:
     """Get workflow aggregates (counts grouped by dimensions)."""
     body: dict[str, Any] = {
@@ -576,6 +592,14 @@ async def get_workflow_aggregates(
             workflowIdPrefix=_as_list(workflow_id_prefix),
             timeBucketSizeMs=time_bucket_size_ms,
             scheduleName=_as_list(schedule_name),
+            workflowIds=_as_list(workflow_uuids),
+            user=_as_list(authenticated_user),
+            forkedFrom=_as_list(forked_from),
+            parentWorkflowId=_as_list(parent_workflow_id),
+            hasParent=has_parent,
+            wasForkedFrom=was_forked_from,
+            isFork=is_fork,
+            attributes=attributes,
         )
     )
 
@@ -612,6 +636,7 @@ async def list_schedules(
     status: str | None = None,
     workflow_name: str | None = None,
     schedule_name_prefix: str | None = None,
+    load_context: bool | None = None,
 ) -> list[dict[str, Any]]:
     """List schedules for an application."""
     result: list[dict[str, Any]] = await _app_request(
@@ -622,6 +647,7 @@ async def list_schedules(
             status=status,
             workflowName=workflow_name,
             scheduleNamePrefix=schedule_name_prefix,
+            loadContext=load_context,
         ),
     )
     return result
