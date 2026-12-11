@@ -140,7 +140,7 @@ async def list_workflows(
         has_parent (bool, optional): If true, only return child workflows. If false, only return workflows without a parent.
         schedule_name (string or array of strings, optional): Filter to workflows started by these schedules
         is_fork (bool, optional): If true, only return workflows that are forks of another workflow (forkedFrom is set). If false, only return workflows that are not forks. Older DBOS versions do not support this filter; if the application's does not, this tool returns an error, and you can check each workflow's forkedFrom instead.
-        attributes (object, optional): Filter by application-defined workflow attributes, given as an object of attribute names to values
+        attributes (object, optional): Only return workflows whose application-defined attributes contain all of these key/value pairs; other keys are ignored (e.g., {"team": "payments"} matches {"team": "payments", "tier": "gold"}). Not supported by applications whose system database is SQLite.
 
     Returns:
         workflows: Array of workflow objects, each containing:
@@ -883,7 +883,7 @@ async def get_workflow_aggregates(
         has_parent (bool, optional): If true, only aggregate child workflows. If false, only workflows without a parent.
         was_forked_from (bool, optional): If true, only aggregate workflows that other workflows have been forked from (fork sources). If false, only workflows never forked from.
         is_fork (bool, optional): If true, only aggregate workflows that are forks of another workflow. If false, only workflows that are not forks. Older DBOS versions ignore this filter and aggregate all workflows; check that list_workflows accepts is_fork for this application before relying on it.
-        attributes (object, optional): Filter by application-defined workflow attributes, given as an object of attribute names to values
+        attributes (object, optional): Only aggregate workflows whose application-defined attributes contain all of these key/value pairs; other keys are ignored. Not supported by applications whose system database is SQLite.
 
     Returns:
         aggregates: Array of aggregate objects, each containing:
@@ -1057,7 +1057,6 @@ async def list_schedules(
     status: str | None = None,
     workflow_name: str | None = None,
     schedule_name_prefix: str | None = None,
-    load_context: bool | None = None,
 ) -> dict[str, Any]:
     """List schedules for an application from DBOS Conductor.
 
@@ -1068,7 +1067,6 @@ async def list_schedules(
         status (string, optional): Filter by schedule status (e.g., "ACTIVE", "PAUSED")
         workflow_name (string, optional): Filter by the workflow function the schedule triggers
         schedule_name_prefix (string, optional): Filter by schedule name prefix
-        load_context (bool, optional): Load each schedule's context into the response (never loaded for private-mode applications)
 
     Returns:
         schedules: Array of schedule objects, each containing:
@@ -1078,7 +1076,7 @@ async def list_schedules(
             - workflowClass (string, optional): The workflow's class name, if any
             - cronExpression (string): Cron expression defining the schedule
             - status (string): Schedule status; known values are "ACTIVE" and "PAUSED" (newer DBOS versions may report others)
-            - context (string, optional): Schedule context, in a human-readable representation (set load_context=true to load it)
+            - context (string, optional): Schedule context, in a human-readable representation (omitted for private-mode applications)
             - lastFiredAt (string, optional): When the schedule last triggered (ISO 8601)
             - automaticBackfill (bool): Whether missed runs are automatically backfilled
             - cronTimezone (string, optional): Timezone for the cron expression
@@ -1091,7 +1089,6 @@ async def list_schedules(
         status=status,
         workflow_name=workflow_name,
         schedule_name_prefix=schedule_name_prefix,
-        load_context=load_context,
     )
     return {
         "schedules": schedules,

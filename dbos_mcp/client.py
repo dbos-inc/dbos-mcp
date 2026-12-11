@@ -748,7 +748,6 @@ async def list_schedules(
     status: str | None = None,
     workflow_name: str | None = None,
     schedule_name_prefix: str | None = None,
-    load_context: bool | None = None,
 ) -> list[dict[str, Any]]:
     """List schedules for an application."""
     result: list[dict[str, Any]] = await _app_request(
@@ -759,7 +758,6 @@ async def list_schedules(
             status=status,
             workflowName=workflow_name,
             scheduleNamePrefix=schedule_name_prefix,
-            loadContext=load_context,
         ),
     )
     return result
