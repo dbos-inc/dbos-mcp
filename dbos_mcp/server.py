@@ -47,8 +47,13 @@ async def login_complete() -> dict[str, Any]:
 
 
 @mcp.tool()
-async def list_applications() -> dict[str, Any]:
+async def list_applications(
+    workspace: str | None = None,
+) -> dict[str, Any]:
     """List all applications registered with DBOS Conductor.
+
+    Args:
+        workspace (string, optional): Only list the applications in the workspace of this name (an unknown workspace is an error)
 
     Returns:
         applications: Array of application objects, each containing:
@@ -63,9 +68,11 @@ async def list_applications() -> dict[str, Any]:
             - executorTimeoutSecs (int): Seconds a disconnected executor can remain before being marked dead and having its workflows recovered (default 60)
             - privateMode (bool): If true, Conductor never loads application data such as workflow inputs/outputs or schedule contexts
             - dbosCloud (bool): Whether the application was provisioned by DBOS Cloud
+            - workflowMetricsEnabled (bool): Whether Conductor collects workflow metrics from this application's database
+            - workspace (string): Name of the workspace the application is in (empty for a DBOS Cloud application, which is in none)
         count: Number of applications returned
     """
-    applications = await client.list_applications()
+    applications = await client.list_applications(workspace=workspace)
     return {
         "applications": applications,
         "count": len(applications),
@@ -100,6 +107,8 @@ async def list_workflows(
     was_forked_from: bool | None = None,
     has_parent: bool | None = None,
     schedule_name: str | list[str] | None = None,
+    is_fork: bool | None = None,
+    attributes: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """List workflows from DBOS Conductor with optional filters.
 
@@ -114,7 +123,7 @@ async def list_workflows(
         completed_before (string, optional): Filter workflows completed before this time (ISO 8601)
         dequeued_after (string, optional): Filter workflows dequeued after this time (ISO 8601)
         dequeued_before (string, optional): Filter workflows dequeued before this time (ISO 8601)
-        status (string or array of strings, optional): Filter by status - PENDING, SUCCESS, ERROR, CANCELLED, ENQUEUED, DELAYED, or MAX_RECOVERY_ATTEMPTS_EXCEEDED
+        status (string or array of strings, optional): Filter by status; known values are PENDING, SUCCESS, ERROR, CANCELLED, ENQUEUED, DELAYED, SUSPENDED, and MAX_RECOVERY_ATTEMPTS_EXCEEDED (newer DBOS versions may report others)
         application_version (string or array of strings, optional): Filter by application version
         forked_from (string or array of strings, optional): Filter to workflows forked from this workflow ID
         parent_workflow_id (string or array of strings, optional): Filter to child workflows of this parent workflow ID
@@ -127,14 +136,16 @@ async def list_workflows(
         load_output (bool, optional): Include workflow output data in response (default: false; always false for private-mode applications)
         executor_id (string or array of strings, optional): Filter by executor ID running the workflow
         queues_only (bool, optional): Only return workflows that are on a queue (default: false)
-        was_forked_from (bool, optional): If true, only return workflows that other workflows have been forked from (fork sources). If false, only return workflows that have never been forked from. To find the forks themselves, use forked_from instead.
+        was_forked_from (bool, optional): If true, only return workflows that other workflows have been forked from (fork sources). If false, only return workflows that have never been forked from. To find the forks themselves, use is_fork (or forked_from for the forks of specific workflows) instead.
         has_parent (bool, optional): If true, only return child workflows. If false, only return workflows without a parent.
         schedule_name (string or array of strings, optional): Filter to workflows started by these schedules
+        is_fork (bool, optional): If true, only return workflows that are forks of another workflow (forkedFrom is set). If false, only return workflows that are not forks. Older DBOS versions do not support this filter; if the application's does not, this tool returns an error, and you can check each workflow's forkedFrom instead.
+        attributes (object, optional): Only return workflows whose application-defined attributes contain all of these key/value pairs; other keys are ignored (e.g., {"team": "payments"} matches {"team": "payments", "tier": "gold"}). Not supported by applications whose system database is SQLite.
 
     Returns:
         workflows: Array of workflow objects, each containing:
             - workflowId (string): The workflow ID
-            - status (string): PENDING, SUCCESS, ERROR, CANCELLED, ENQUEUED, DELAYED, or MAX_RECOVERY_ATTEMPTS_EXCEEDED
+            - status (string): Workflow status; known values are PENDING, SUCCESS, ERROR, CANCELLED, ENQUEUED, DELAYED, SUSPENDED, and MAX_RECOVERY_ATTEMPTS_EXCEEDED (newer DBOS versions may report others)
             - workflowName (string): The name of the workflow function
             - workflowClass (string, optional): The name of the workflow's class, if any
             - workflowConfig (string, optional): The name with which the workflow's class instance was configured, if any
@@ -193,7 +204,22 @@ async def list_workflows(
         was_forked_from=was_forked_from,
         has_parent=has_parent,
         schedule_name=schedule_name,
+        is_fork=is_fork,
+        attributes=attributes,
     )
+
+    # Conductor passes the search to the application's executor, and DBOS
+    # versions that predate isFork ignore it and return every workflow. Any
+    # row that contradicts the filter means it was not applied: say so rather
+    # than let an unfiltered list read as an answer.
+    if is_fork is not None and any(
+        bool(w.get("forkedFrom")) != is_fork for w in workflows
+    ):
+        raise RuntimeError(
+            "This application's DBOS version does not support the is_fork filter. "
+            "Omit is_fork and check each workflow's forkedFrom field instead, "
+            "or use forked_from to find the forks of specific workflows."
+        )
 
     return {
         "workflows": workflows,
@@ -215,7 +241,7 @@ async def get_workflow(
 
     Returns:
         workflowId (string): The workflow ID
-        status (string): PENDING, SUCCESS, ERROR, CANCELLED, ENQUEUED, DELAYED, or MAX_RECOVERY_ATTEMPTS_EXCEEDED
+        status (string): Workflow status; known values are PENDING, SUCCESS, ERROR, CANCELLED, ENQUEUED, DELAYED, SUSPENDED, and MAX_RECOVERY_ATTEMPTS_EXCEEDED (newer DBOS versions may report others)
         workflowName (string): The name of the workflow function
         workflowClass (string, optional): The name of the workflow's class, if any
         workflowConfig (string, optional): The name with which the workflow's class instance was configured, if any
@@ -315,6 +341,7 @@ async def list_executors(
             - language (string, optional): Programming language (e.g., "python", "typescript")
             - dbosVersion (string, optional): Version of the DBOS library
             - executorMetadata (object, optional): Arbitrary metadata reported by the executor
+            - workflowArchive (bool): Whether the executor serves reads of the application's workflow archive
         count (int): Number of executors returned
         application (string): Name of the application queried
     """
@@ -324,6 +351,69 @@ async def list_executors(
         "count": len(executors),
         "application": application_name,
     }
+
+
+@mcp.tool()
+async def list_queues(
+    application_name: str,
+) -> dict[str, Any]:
+    """List the queues of an application from DBOS Conductor.
+
+    Shows each queue's concurrency, rate limit, and partition settings. Use this
+    to explain why workflows are waiting in the ENQUEUED state: a queue only
+    starts as many workflows as its limits allow.
+
+    Args:
+        application_name (string, required): Name of the DBOS application
+
+    Returns:
+        queues: Array of queue objects, each containing:
+            - name (string): Name of the queue
+            - concurrency (int, optional): Maximum workflows running at once on the queue across all executors (null: no limit)
+            - workerConcurrency (int, optional): Maximum workflows running at once on the queue on a single executor (null: no limit)
+            - rateLimitMax (int, optional): Maximum workflows started per rate limit period (null: no rate limit)
+            - rateLimitPeriodSecs (number, optional): Length of the rate limit period in seconds
+            - priorityEnabled (bool): Whether workflows on the queue are started in priority order
+            - partitionQueue (bool): Whether the queue uses the deprecated partitionQueue option, under which concurrency, workerConcurrency, and the rate limit apply per partition
+            - partitionConcurrency (int, optional): Maximum workflows running at once within each partition (null: no limit)
+            - partitionWorkerConcurrency (int, optional): Maximum workflows running at once within each partition on a single executor (null: no limit)
+            - partitionRateLimitMax (int, optional): Maximum workflows started per rate limit period within each partition (null: no limit)
+            - partitionRateLimitPeriodSecs (number, optional): Length of the per-partition rate limit period in seconds
+            - pollingIntervalSecs (number): How often executors poll the queue for workflows to start, in seconds
+            - applicationName (string, optional): Name of the application that owns the queue (null for in-memory queues)
+        count (int): Number of queues returned
+        application (string): Name of the application queried
+    """
+    queues = await client.list_queues(application_name=application_name)
+    return {
+        "queues": queues,
+        "count": len(queues),
+        "application": application_name,
+    }
+
+
+@mcp.tool()
+async def get_queue(
+    application_name: str,
+    queue_name: str,
+) -> dict[str, Any]:
+    """Get the settings of a specific queue from DBOS Conductor.
+
+    Args:
+        application_name (string, required): Name of the DBOS application
+        queue_name (string, required): Name of the queue
+
+    Returns:
+        A queue object with the same fields as each queue in list_queues: name,
+        concurrency, workerConcurrency, rateLimitMax, rateLimitPeriodSecs,
+        priorityEnabled, partitionQueue, partitionConcurrency,
+        partitionWorkerConcurrency, partitionRateLimitMax,
+        partitionRateLimitPeriodSecs, pollingIntervalSecs, and applicationName.
+    """
+    return await client.get_queue(
+        application_name=application_name,
+        queue_name=queue_name,
+    )
 
 
 @mcp.tool()
@@ -431,6 +521,52 @@ async def fork_workflow(
     return {
         "workflow_id": result.get("workflowId"),
         "forked_from": workflow_id,
+        "start_step": start_step,
+    }
+
+
+@mcp.tool()
+async def rewind_workflow(
+    application_name: str,
+    workflow_id: str,
+    start_step: int | None = None,
+    application_version: str | None = None,
+    queue_name: str | None = None,
+    queue_partition_key: str | None = None,
+) -> dict[str, Any]:
+    """Rewind a workflow in place, re-running it from a specific step.
+
+    Unlike fork_workflow, which starts a new workflow with a new ID, rewind
+    re-runs the SAME workflow under its own ID. It keeps the recorded outputs
+    of the steps before start_step and DISCARDS the recorded history from
+    start_step on, which cannot be recovered. Without start_step the workflow
+    re-runs from its first step and its whole history is discarded. Prefer
+    fork_workflow when the original execution should be kept.
+
+    Args:
+        application_name (string, required): Name of the DBOS application
+        workflow_id (string, required): ID of the workflow to rewind
+        start_step (int, optional): The step number to rewind to (use list_steps to find step IDs). Defaults to the workflow's first step.
+        application_version (string, optional): Application version to re-run the workflow under. Defaults to the version it already ran on, which only an executor still running that version will pick up.
+        queue_name (string, optional): Queue to run the rewound workflow on
+        queue_partition_key (string, optional): Partition key for the queue
+
+    Returns:
+        message (string): Confirmation message
+        workflow_id (string): The rewound workflow ID (unchanged)
+        start_step (int, optional): The step number the workflow was rewound to, if given
+    """
+    await client.rewind_workflow(
+        application_name=application_name,
+        workflow_id=workflow_id,
+        start_step=start_step,
+        application_version=application_version,
+        queue_name=queue_name,
+        queue_partition_key=queue_partition_key,
+    )
+    return {
+        "message": "Workflow rewound",
+        "workflow_id": workflow_id,
         "start_step": start_step,
     }
 
@@ -580,6 +716,64 @@ async def fork_from_failure(
 
 
 @mcp.tool()
+async def bulk_rewind_workflows(
+    application_name: str,
+    workflow_ids: list[str],
+    application_version: str | None = None,
+    queue_name: str | None = None,
+    queue_partition_key: str | None = None,
+    from_last_failure: bool = False,
+    from_last_step: bool = False,
+    from_step: int | None = None,
+    from_step_name: str | None = None,
+) -> dict[str, Any]:
+    """Rewind multiple workflows in place, re-running each from a chosen point.
+
+    Unlike fork_from_failure, which starts new workflows with new IDs, rewind
+    re-runs the SAME workflows under their own IDs, DISCARDING each one's
+    recorded history from the chosen step on, which cannot be recovered.
+    Prefer fork_from_failure when the original executions should be kept.
+
+    All or nothing: if any listed workflow is unfinished, does not exist, or
+    lacks the named step, none is rewound. Requires a recent DBOS version on
+    the application's executors; older versions reject it with "Unknown
+    message type" (use rewind_workflow on each workflow instead).
+
+    IMPORTANT: You must set exactly one of from_last_failure, from_last_step, from_step, or from_step_name.
+
+    Args:
+        application_name (string, required): Name of the DBOS application
+        workflow_ids (array of strings, required): IDs of the workflows to rewind
+        application_version (string, optional): Application version to re-run the workflows under (defaults to each workflow's own version)
+        queue_name (string, optional): Queue to run the rewound workflows on (defaults to each workflow's own queue)
+        queue_partition_key (string, optional): Partition key for the queue (defaults to each workflow's own partition key)
+        from_last_failure (bool, optional): Rewind each workflow from its own last failed step, or its last step if none failed (default: false)
+        from_last_step (bool, optional): Rewind each workflow from its own last step (default: false)
+        from_step (int, optional): Rewind every workflow from this step number; 0 means the beginning
+        from_step_name (string, optional): Rewind every workflow from the last occurrence of the step with this name
+
+    Returns:
+        message (string): Confirmation message
+        count (int): Number of workflows rewound
+    """
+    await client.bulk_rewind_workflows(
+        application_name=application_name,
+        workflow_ids=workflow_ids,
+        application_version=application_version,
+        queue_name=queue_name,
+        queue_partition_key=queue_partition_key,
+        from_last_failure=from_last_failure,
+        from_last_step=from_last_step,
+        from_step=from_step,
+        from_step_name=from_step_name,
+    )
+    return {
+        "message": f"Rewound {len(workflow_ids)} workflows",
+        "count": len(workflow_ids),
+    }
+
+
+@mcp.tool()
 async def delete_workflow(
     application_name: str,
     workflow_id: str,
@@ -622,20 +816,28 @@ async def get_workflow_aggregates(
     select_min_created_at: bool = False,
     select_max_queue_wait_ms: bool = False,
     select_max_total_latency_ms: bool = False,
-    status: list[str] | None = None,
+    status: str | list[str] | None = None,
     start_time: str | None = None,
     end_time: str | None = None,
     completed_after: str | None = None,
     completed_before: str | None = None,
     dequeued_after: str | None = None,
     dequeued_before: str | None = None,
-    name: list[str] | None = None,
-    app_version: list[str] | None = None,
-    executor_id: list[str] | None = None,
-    queue_name: list[str] | None = None,
-    workflow_id_prefix: list[str] | None = None,
+    name: str | list[str] | None = None,
+    app_version: str | list[str] | None = None,
+    executor_id: str | list[str] | None = None,
+    queue_name: str | list[str] | None = None,
+    workflow_id_prefix: str | list[str] | None = None,
     time_bucket_size_ms: int | None = None,
-    schedule_name: list[str] | None = None,
+    schedule_name: str | list[str] | None = None,
+    workflow_uuids: list[str] | None = None,
+    authenticated_user: str | list[str] | None = None,
+    forked_from: str | list[str] | None = None,
+    parent_workflow_id: str | list[str] | None = None,
+    has_parent: bool | None = None,
+    was_forked_from: bool | None = None,
+    is_fork: bool | None = None,
+    attributes: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Get workflow aggregate metrics from DBOS Conductor.
 
@@ -660,20 +862,28 @@ async def get_workflow_aggregates(
         select_min_created_at (bool, optional): Include earliest creation time (ISO 8601) in each group (default: false)
         select_max_queue_wait_ms (bool, optional): Include max queue wait time (ms) in each group (default: false)
         select_max_total_latency_ms (bool, optional): Include max end-to-end latency (ms) in each group (default: false)
-        status (array of strings, optional): Filter to these statuses before aggregating
+        status (string or array of strings, optional): Filter to these statuses before aggregating
         start_time (string, optional): Filter workflows created after this time (ISO 8601)
         end_time (string, optional): Filter workflows created before this time (ISO 8601)
         completed_after (string, optional): Filter workflows completed after this time (ISO 8601)
         completed_before (string, optional): Filter workflows completed before this time (ISO 8601)
         dequeued_after (string, optional): Filter workflows dequeued after this time (ISO 8601)
         dequeued_before (string, optional): Filter workflows dequeued before this time (ISO 8601)
-        name (array of strings, optional): Filter to these workflow names before aggregating
-        app_version (array of strings, optional): Filter to these application versions
-        executor_id (array of strings, optional): Filter to these executor IDs
-        queue_name (array of strings, optional): Filter to these queue names
-        workflow_id_prefix (array of strings, optional): Filter to workflow IDs starting with these prefixes
+        name (string or array of strings, optional): Filter to these workflow names before aggregating
+        app_version (string or array of strings, optional): Filter to these application versions
+        executor_id (string or array of strings, optional): Filter to these executor IDs
+        queue_name (string or array of strings, optional): Filter to these queue names
+        workflow_id_prefix (string or array of strings, optional): Filter to workflow IDs starting with these prefixes
         time_bucket_size_ms (int, optional): Bucket aggregates into time windows of this many milliseconds
-        schedule_name (array of strings, optional): Filter to workflows started by these schedules
+        schedule_name (string or array of strings, optional): Filter to workflows started by these schedules
+        workflow_uuids (array of strings, optional): Filter to only these specific workflow IDs
+        authenticated_user (string or array of strings, optional): Filter by the user who started the workflow
+        forked_from (string or array of strings, optional): Filter to workflows forked from these workflow IDs
+        parent_workflow_id (string or array of strings, optional): Filter to child workflows of these parent workflow IDs
+        has_parent (bool, optional): If true, only aggregate child workflows. If false, only workflows without a parent.
+        was_forked_from (bool, optional): If true, only aggregate workflows that other workflows have been forked from (fork sources). If false, only workflows never forked from.
+        is_fork (bool, optional): If true, only aggregate workflows that are forks of another workflow. If false, only workflows that are not forks. Older DBOS versions ignore this filter and aggregate all workflows; check that list_workflows accepts is_fork for this application before relying on it.
+        attributes (object, optional): Only aggregate workflows whose application-defined attributes contain all of these key/value pairs; other keys are ignored. Not supported by applications whose system database is SQLite.
 
     Returns:
         aggregates: Array of aggregate objects, each containing:
@@ -714,6 +924,14 @@ async def get_workflow_aggregates(
         workflow_id_prefix=workflow_id_prefix,
         time_bucket_size_ms=time_bucket_size_ms,
         schedule_name=schedule_name,
+        workflow_uuids=workflow_uuids,
+        authenticated_user=authenticated_user,
+        forked_from=forked_from,
+        parent_workflow_id=parent_workflow_id,
+        has_parent=has_parent,
+        was_forked_from=was_forked_from,
+        is_fork=is_fork,
+        attributes=attributes,
     )
     return {
         "aggregates": aggregates,
@@ -733,7 +951,8 @@ async def get_workflow_events(
     workflow, an HTTP handler, a client) reads them via getEvent. A workflow
     that never received anything can still have events.
 
-    To see messages sent TO a workflow, use get_workflow_notifications instead.
+    To see messages sent TO a workflow, use get_workflow_notifications instead;
+    for series of values a workflow streamed, use get_workflow_streams.
 
     Each event has a string key and a value.
 
@@ -798,6 +1017,41 @@ async def get_workflow_notifications(
 
 
 @mcp.tool()
+async def get_workflow_streams(
+    application_name: str,
+    workflow_id: str,
+) -> dict[str, Any]:
+    """Get the streams a workflow has written, from DBOS Conductor.
+
+    Streams are OUTBOUND, like events, but a stream is an ordered series of
+    values under one key rather than a single value: the workflow appends to it
+    via writeStream, and anything holding the workflow ID reads the values as
+    they arrive via readStream. Use this to see, for example, the progress
+    updates or partial results a workflow streamed.
+
+    Args:
+        application_name (string, required): Name of the DBOS application
+        workflow_id (string, required): ID of the workflow
+
+    Returns:
+        streams: Array of stream objects, each containing:
+            - key (string): The stream key
+            - values (array of strings): The values written to the stream, in order, each in a human-readable representation
+        count (int): Number of streams returned
+        workflow_id (string): The workflow ID queried
+    """
+    streams = await client.get_workflow_streams(
+        application_name=application_name,
+        workflow_id=workflow_id,
+    )
+    return {
+        "streams": streams,
+        "count": len(streams),
+        "workflow_id": workflow_id,
+    }
+
+
+@mcp.tool()
 async def list_schedules(
     application_name: str,
     status: str | None = None,
@@ -821,7 +1075,7 @@ async def list_schedules(
             - workflowName (string): The workflow function this schedule triggers
             - workflowClass (string, optional): The workflow's class name, if any
             - cronExpression (string): Cron expression defining the schedule
-            - status (string): "ACTIVE" or "PAUSED"
+            - status (string): Schedule status; known values are "ACTIVE" and "PAUSED" (newer DBOS versions may report others)
             - context (string, optional): Schedule context, in a human-readable representation (omitted for private-mode applications)
             - lastFiredAt (string, optional): When the schedule last triggered (ISO 8601)
             - automaticBackfill (bool): Whether missed runs are automatically backfilled
@@ -860,7 +1114,7 @@ async def get_schedule(
         workflowName (string): The workflow function this schedule triggers
         workflowClass (string, optional): The workflow's class name, if any
         cronExpression (string): Cron expression defining the schedule
-        status (string): "ACTIVE" or "PAUSED"
+        status (string): Schedule status; known values are "ACTIVE" and "PAUSED" (newer DBOS versions may report others)
         context (string, optional): Schedule context, in a human-readable representation (omitted for private-mode applications)
         lastFiredAt (string, optional): When the schedule last triggered (ISO 8601)
         automaticBackfill (bool): Whether missed runs are automatically backfilled
@@ -939,7 +1193,7 @@ async def trigger_schedule(
         schedule_name (string, required): Name of the schedule to trigger
 
     Returns:
-        workflow_id (string, optional): The ID of the triggered workflow, if one was created
+        workflow_id (string): The ID of the triggered workflow
         schedule_name (string): The triggered schedule name
     """
     result = await client.trigger_schedule(
